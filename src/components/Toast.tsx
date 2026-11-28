@@ -14,7 +14,6 @@ type ToastApi = {
 };
 
 const ToastContext = createContext<ToastApi | null>(null);
-const toastDuration = 4000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
@@ -27,7 +26,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, tone: ToastTone = "neutral") => {
       const id = Date.now() + Math.random();
       setItems((current) => [...current, { id, message, tone }]);
-      window.setTimeout(() => dismiss(id), toastDuration);
     },
     [dismiss],
   );

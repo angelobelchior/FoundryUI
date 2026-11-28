@@ -5,6 +5,7 @@ import { ContextList } from "../components/ContextList";
 import { DetailPane } from "../components/DetailPane";
 import { Modal } from "../components/Modal";
 import { ParamsSection } from "../components/ParamsSection";
+import { SegmentedControl } from "../components/SegmentedControl";
 import { AlertIcon, ChevronDownIcon, CopyIcon, RefreshIcon } from "../components/Icon";
 import { IconButton } from "../components/IconButton";
 import { Spinner } from "../components/Spinner";
@@ -544,8 +545,9 @@ export function SettingsWorkspace({
   return (
     <>
       <ContextList title={t("settings.listTitle")}>
-        <ul className="flex flex-col gap-1 pb-2" role="listbox" aria-label={t("settings.listTitle")}>
-          {sections.map((value) => (
+        <nav aria-label={t("settings.listTitle")}>
+          <ul className="flex flex-col gap-1 pb-2">
+            {sections.map((value) => (
             <li key={value}>
               <button
                 type="button"
@@ -561,8 +563,9 @@ export function SettingsWorkspace({
                 <span className="truncate text-[12px] font-medium text-primary">{sectionLabels[value]}</span>
               </button>
             </li>
-          ))}
-        </ul>
+            ))}
+          </ul>
+        </nav>
       </ContextList>
 
       <DetailPane
@@ -590,6 +593,7 @@ export function SettingsWorkspace({
               <SettingRow title={t("settings.server.portLabel")} help={t("settings.server.portHelp")}>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    aria-label={t("settings.server.portLabel")}
                     value={portDraft}
                     onChange={(event) => setPortDraft(event.target.value)}
                     placeholder={t("settings.server.auto")}
@@ -607,11 +611,11 @@ export function SettingsWorkspace({
               </SettingRow>
 
               <SettingRow title={t("settings.server.startOnOpenLabel")} help={t("settings.server.startOnOpenHelp")}>
-                <Toggle checked={startOnOpen} onChange={toggleStartOnOpen} />
+                <Toggle label={t("settings.server.startOnOpenLabel")} checked={startOnOpen} onChange={toggleStartOnOpen} />
               </SettingRow>
 
               <SettingRow title={t("settings.server.keepRunningLabel")} help={t("settings.server.keepRunningHelp")}>
-                <Toggle checked={serverPrefs?.keepRunning ?? false} onChange={(next) => void toggleKeepRunning(next)} />
+                <Toggle label={t("settings.server.keepRunningLabel")} checked={serverPrefs?.keepRunning ?? false} onChange={(next) => void toggleKeepRunning(next)} />
               </SettingRow>
 
               <div className="flex flex-wrap items-center gap-2 py-4">
@@ -642,6 +646,7 @@ export function SettingsWorkspace({
               <SettingRow title={t("settings.models.cacheLabel")} help={t("settings.models.cacheHelp")}>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    aria-label={t("settings.models.cacheLabel")}
                     value={cachePathDraft}
                     onChange={(event) => setCachePathDraft(event.target.value)}
                     className="h-7 w-full max-w-[360px] rounded-md border border-line bg-elevated px-2 text-[11.5px] text-primary outline-none"
@@ -696,6 +701,7 @@ export function SettingsWorkspace({
               <SettingRow title={t("settings.speech.storageLabel")} help={t("settings.speech.storageHelp")}>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    aria-label={t("settings.speech.storageLabel")}
                     value={speechStoragePathDraft}
                     onChange={(event) => setSpeechStoragePathDraft(event.target.value)}
                     className="h-7 w-full max-w-[360px] rounded-md border border-line bg-elevated px-2 text-[11.5px] text-primary outline-none"
@@ -734,7 +740,8 @@ export function SettingsWorkspace({
           {section === "appearance" ? (
             <>
               <SettingRow title={t("settings.appearance.themeLabel")} help={t("settings.appearance.themeHelp")}>
-                <SegmentedSelect
+                <SegmentedControl
+                  label={t("settings.appearance.themeLabel")}
                   value={theme}
                   onChange={(next) => onThemeChange(next as ThemePreference)}
                   options={themes.map((value) => ({ value, label: themeLabels[value] }))}
@@ -742,7 +749,8 @@ export function SettingsWorkspace({
               </SettingRow>
 
               <SettingRow title={t("settings.appearance.accentLabel")} help={t("settings.appearance.accentHelp")}>
-                <SegmentedSelect
+                <SegmentedControl
+                  label={t("settings.appearance.accentLabel")}
                   value={accent}
                   onChange={(next) => onAccentChange(next as AccentPreference)}
                   options={accentOptions.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
@@ -750,7 +758,8 @@ export function SettingsWorkspace({
               </SettingRow>
 
               <SettingRow title={t("settings.appearance.densityLabel")} help={t("settings.appearance.densityHelp")}>
-                <SegmentedSelect
+                <SegmentedControl
+                  label={t("settings.appearance.densityLabel")}
                   value={density}
                   onChange={(next) => onDensityChange(next as DensityPreference)}
                   options={densityOptions.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
@@ -758,7 +767,8 @@ export function SettingsWorkspace({
               </SettingRow>
 
               <SettingRow title={t("settings.appearance.typographyLabel")} help={t("settings.appearance.typographyHelp")}>
-                <SegmentedSelect
+                <SegmentedControl
+                  label={t("settings.appearance.typographyLabel")}
                   value={typography}
                   onChange={(next) => onTypographyChange(next as TypographyPreference)}
                   options={typographyOptions.map((option) => ({ value: option.value, label: t(option.labelKey) }))}
@@ -816,12 +826,14 @@ export function SettingsWorkspace({
                 <div className="space-y-2">
                   {configKeys.map((item) => (
                     <div key={item.id} className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-                      <label className="text-[11.5px] text-secondary sm:w-[140px] sm:shrink-0">{item.label}</label>
+                      <label htmlFor={`settings-config-${item.id}${item.control === "port" && isPortAuto(configDrafts[item.key] ?? "") ? "-auto" : ""}`} className="text-[11.5px] text-secondary sm:w-[140px] sm:shrink-0">{item.label}</label>
                       {item.control === "port" ? (
                         <div className="flex flex-1 flex-wrap items-center gap-2">
                           <label className="inline-flex items-center gap-1.5 text-[11.5px] text-secondary">
                             <input
+                              id={`settings-config-${item.id}-auto`}
                               type="checkbox"
+                              aria-label={`${item.label}: ${t("settings.config.auto")}`}
                               checked={isPortAuto(configDrafts[item.key] ?? "")}
                               onChange={(event) =>
                                 setConfigDrafts((current) => ({
@@ -834,6 +846,7 @@ export function SettingsWorkspace({
                           </label>
                           {isPortAuto(configDrafts[item.key] ?? "") ? null : (
                             <input
+                              id={`settings-config-${item.id}`}
                               value={configDrafts[item.key] ?? ""}
                               inputMode="numeric"
                               onChange={(event) =>
@@ -856,6 +869,7 @@ export function SettingsWorkspace({
                       ) : item.control === "select" ? (
                         <div className="relative flex-1">
                           <select
+                            id={`settings-config-${item.id}`}
                             value={
                               item.key === "idle-timeout-minutes"
                                 ? normalizeIdleTimeoutValue(configDrafts[item.key] ?? "")
@@ -879,6 +893,7 @@ export function SettingsWorkspace({
                         </div>
                       ) : (
                         <input
+                          id={`settings-config-${item.id}`}
                           value={configDrafts[item.key] ?? ""}
                           onChange={(event) =>
                             setConfigDrafts((current) => ({ ...current, [item.key]: event.target.value }))
@@ -996,43 +1011,12 @@ export function SettingsWorkspace({
   );
 }
 
-function SegmentedSelect({
-  value,
-  onChange,
-  options,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
-}) {
-  return (
-    <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[7px] bg-subtle p-0.5">
-      {options.map((option) => {
-        const selected = option.value === value;
-
-        return (
-          <button
-            key={option.value}
-            type="button"
-            onClick={() => onChange(option.value)}
-            className={cx(
-              "h-[24px] rounded-[5px] px-2.5 text-[11.5px] font-medium transition-colors",
-              selected ? "bg-elevated text-primary shadow-[var(--shadow-thumb)]" : "text-secondary hover:text-primary",
-            )}
-          >
-            {option.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function Toggle({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
+function Toggle({ label, checked, onChange }: { label: string; checked: boolean; onChange: (next: boolean) => void }) {
   return (
     <button
       type="button"
       role="switch"
+      aria-label={label}
       aria-checked={checked}
       onClick={() => onChange(!checked)}
       className={cx(

@@ -429,6 +429,7 @@ export function Composer({
           ) : null}
           <textarea
             ref={textareaRef}
+            aria-label={t("chat.composerLabel")}
             value={value}
             rows={1}
             disabled={active || sending || transcribing}

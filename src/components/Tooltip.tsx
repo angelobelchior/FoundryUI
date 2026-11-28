@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 type TooltipSide = "right" | "bottom";
@@ -37,6 +37,12 @@ export function Tooltip({
   const timerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<Position | null>(null);
+  const tooltipId = useId();
+  const trigger = isValidElement<{ "aria-describedby"?: string }>(children)
+    ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, open
+      ? { "aria-describedby": [children.props["aria-describedby"], tooltipId].filter(Boolean).join(" ") }
+      : {})
+    : children;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -113,15 +119,20 @@ export function Tooltip({
     }
 
     const onMove = () => place();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") hide();
+    };
 
     window.addEventListener("scroll", onMove, true);
     window.addEventListener("resize", onMove);
+    window.addEventListener("keydown", onKeyDown);
 
     return () => {
       window.removeEventListener("scroll", onMove, true);
       window.removeEventListener("resize", onMove);
+      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [open, place]);
+  }, [open, place, hide]);
 
   return (
     <>
@@ -133,13 +144,14 @@ export function Tooltip({
         onFocus={show}
         onBlur={hide}
       >
-        {children}
+        {trigger}
       </span>
       {open
         ? createPortal(
             <div
               ref={bubbleRef}
               role="tooltip"
+              id={tooltipId}
               className={title ? "tip-bubble tip-bubble-rich" : "tip-bubble"}
               style={
                 position

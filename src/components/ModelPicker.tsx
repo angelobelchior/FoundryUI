@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertIcon, CheckIcon, ChevronDownIcon, DownloadIcon, LoadIcon, ToolsIcon } from "./Icon";
 import { Spinner } from "./Spinner";
@@ -38,6 +38,21 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const focusLastRef = useRef(false);
+  const menuId = useId();
+
+  function items() {
+    return Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)') ?? []);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const available = items();
+    const selected = available.find((item) => item.getAttribute("aria-checked") === "true");
+    (focusLastRef.current ? available.at(-1) : selected ?? available[0])?.focus();
+    focusLastRef.current = false;
+  }, [open]);
 
   const loadedModels = models.filter((model) => model.loaded);
   const loadableModels = models.filter((model) => model.cached && !model.loaded);
@@ -139,9 +154,21 @@ export function ModelPicker({
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
         aria-label={label}
         disabled={disabled}
         onClick={() => setOpen((current) => !current)}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          if (open) {
+            const available = items();
+            (event.key === "ArrowUp" ? available.at(-1) : available[0])?.focus();
+          } else {
+            focusLastRef.current = event.key === "ArrowUp";
+            setOpen(true);
+          }
+        }}
         className={cx(
           "inline-flex h-7 max-w-[260px] items-center gap-1.5 rounded-[7px] border px-2 text-[11.5px] transition-colors",
           "border-line text-secondary hover:border-line-strong hover:text-primary",
@@ -174,8 +201,20 @@ export function ModelPicker({
 
       {open ? (
         <div
+          ref={menuRef}
+          id={menuId}
           role="menu"
           aria-label={label}
+          onKeyDown={(event) => {
+            if (event.key === "Tab") { window.setTimeout(() => setOpen(false), 0); return; }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const available = items();
+            if (!available.length) return;
+            const current = available.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === "Home" ? 0 : event.key === "End" ? available.length - 1 : (current + (event.key === "ArrowDown" ? 1 : -1) + available.length) % available.length;
+            available[next]?.focus();
+          }}
           className={cx(
             "pop-in absolute z-30 max-h-[300px] min-w-[220px] overflow-y-auto rounded-lg border border-line bg-elevated p-1 shadow-[var(--shadow-popover)]",
             placement === "up" ? "bottom-[calc(100%+4px)] right-0" : "left-0 top-[calc(100%+4px)]",
@@ -191,6 +230,7 @@ export function ModelPicker({
                     key={model.alias}
                     type="button"
                     role="menuitemradio"
+                    tabIndex={-1}
                     aria-checked={isSelected}
                     onClick={() => useModel(model.alias)}
                     className={cx(
@@ -220,6 +260,7 @@ export function ModelPicker({
                     key={model.alias}
                     type="button"
                     role="menuitem"
+                    tabIndex={-1}
                     onClick={() => loadModelAlias(model.alias)}
                     disabled={loadingAlias !== null}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-secondary transition-colors hover:bg-hover hover:text-primary disabled:opacity-60"
@@ -248,6 +289,7 @@ export function ModelPicker({
                     key={model.alias}
                     type="button"
                     role="menuitem"
+                    tabIndex={-1}
                     onClick={() => downloadModelAlias(model.alias)}
                     disabled={running}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] text-secondary transition-colors hover:bg-hover hover:text-primary disabled:opacity-60"
@@ -278,6 +320,7 @@ export function ModelPicker({
               <button
                 type="button"
                 role="menuitem"
+                tabIndex={-1}
                 onClick={() => {
                   onOpenModels();
                   setOpen(false);

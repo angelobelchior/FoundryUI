@@ -41,6 +41,7 @@ import {
   vectorizeCorpus,
   type EmbeddingCorpus,
   type CorpusDocument,
+  type ImportedChunk,
   type EmbeddingAnswerResult,
   type EmbeddingSearchHit,
   type EmbeddingSearchResult,
@@ -112,6 +113,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
   const [answerBusy, setAnswerBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [topK, setTopK] = useState("5");
+  const [minSimilarity, setMinSimilarity] = useState("");
   const [searchExistingSourcesOnly, setSearchExistingSourcesOnly] = useState(false);
   const [searchResult, setSearchResult] = useState<EmbeddingSearchResult | null>(null);
   const [answerResult, setAnswerResult] = useState<EmbeddingAnswerResult | null>(null);
@@ -135,7 +137,13 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
       }
     : { completed: 0, total: 0 };
   const hasVectorizedDocuments = (selected?.vectorCount ?? 0) > 0;
-  const vectorizeActionLabel = vectorizing
+  const vectorizeActionLabel = processingStage === "extracting"
+    ? t("embeddings.flow.extracting")
+    : processingStage === "saving"
+      ? t("embeddings.flow.saving")
+      : vectorizing && !vectorizeRequestId
+        ? t("embeddings.vectorize.preparing")
+    : vectorizing
     ? t("embeddings.actions.cancelVectorize")
     : hasVectorizedDocuments
       ? t("embeddings.actions.revectorize")
@@ -170,7 +178,12 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         completed: displayedVectorProgress.completed,
         total: displayedVectorProgress.total,
       };
-  const progressLabel = processingStage === "extracting"
+  const progressIndeterminate = processingStage === "saving" || (processingStage === "extracting" && extractProgress.completed === 0) || (vectorizing && vectorizeProgress.completed === 0);
+  const progressLabel = processingStage === "saving"
+    ? t("embeddings.flow.saving")
+    : vectorizing && !vectorizeRequestId
+      ? t("embeddings.vectorize.preparing")
+    : processingStage === "extracting"
     ? t("embeddings.vectorize.extractProgress", {
         completed: progressNumbers.completed,
         total: progressNumbers.total,
@@ -348,7 +361,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
 
   useEffect(() => {
     setAnswerResult(null);
-  }, [searchQuery, topK]);
+  }, [searchQuery, topK, minSimilarity]);
 
   useEffect(() => {
     if (filteredCorpora.length === 0) {
@@ -646,7 +659,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
     setExtractProgress({ completed: 0, total: files.length });
 
     try {
-      const extracted: Array<{ path: string; lines: string[] }> = [];
+      const extracted: Array<{ path: string; lines: ImportedChunk[] }> = [];
 
       for (let index = 0; index < files.length; index += 1) {
         const path = files[index];
@@ -661,8 +674,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         setExtractProgress({ completed: index + 1, total: files.length });
       }
 
-      const importedLines = extracted.flatMap((entry) => entry.lines);
-      const importedSources = extracted.flatMap((entry) => entry.lines.map(() => entry.path));
+      const importedLines = extracted.flatMap((entry) => entry.lines.map((line) => ({ ...line, sourcePath: entry.path })));
 
       if (!importedLines.length) {
         push(t("embeddings.documents.importedEmpty"), "neutral");
@@ -670,14 +682,11 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         return;
       }
 
-      const baseLines = documents.map((document) => document.text);
-      const baseSources = documents.map((document) => document.sourcePath ?? null);
-      const nextLines = [...baseLines, ...importedLines];
-      const nextSources = [...baseSources, ...importedSources];
+      const nextLines = [...documents.map(({ text, sourcePath, page, section }) => ({ text, sourcePath, page, section })), ...importedLines];
 
       setProcessingStage("saving");
 
-      const updated = await replaceCorpusDocuments(selected.id, nextLines, nextSources);
+      const updated = await replaceCorpusDocuments(selected.id, nextLines);
 
       setSelected(updated);
       setCorpora((current) => mergeCorpora(current ?? [], updated));
@@ -746,7 +755,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
     setExtractProgress({ completed: 0, total: sourcePaths.length });
 
     try {
-      const extracted: Array<{ path: string; lines: string[] }> = [];
+      const extracted: Array<{ path: string; lines: ImportedChunk[] }> = [];
       const failedPaths: string[] = [];
 
       for (let index = 0; index < sourcePaths.length; index += 1) {
@@ -768,13 +777,11 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         }
       }
 
-      const lines = extracted.flatMap((entry) => entry.lines);
-      const sources = extracted.flatMap((entry) => entry.lines.map(() => entry.path));
-      const unsourcedLines = documents
-        .filter((document) => !document.sourcePath)
-        .map((document) => document.text);
-      const nextLines = [...lines, ...unsourcedLines];
-      const nextSources = [...sources, ...unsourcedLines.map(() => null)];
+      const lines = extracted.flatMap((entry) => entry.lines.map((line) => ({ ...line, sourcePath: entry.path })));
+      const preservedLines = documents
+        .filter((document) => !document.sourcePath || failedPaths.includes(document.sourcePath))
+        .map(({ text, sourcePath, page, section }) => ({ text, sourcePath, page, section }));
+      const nextLines = [...lines, ...preservedLines];
 
       if (!lines.length) {
         push(
@@ -788,7 +795,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
 
       setProcessingStage("saving");
 
-      const updated = await replaceCorpusDocuments(selected.id, nextLines, nextSources);
+      const updated = await replaceCorpusDocuments(selected.id, nextLines);
 
       setSelected(updated);
       setCorpora((current) => mergeCorpora(current ?? [], updated));
@@ -858,6 +865,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         corpusId: selected.id,
         query: activeQuery,
         topK: Number.isFinite(parsed) ? parsed : 5,
+        minSimilarity: minSimilarity.trim() ? Number(minSimilarity) : undefined,
       });
 
       setAnswerResult(null);
@@ -884,6 +892,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
     const parsed = Number(topK);
 
     setAnswerResult(null);
+    setSearchResult(null);
     setAnswerBusy(true);
 
     try {
@@ -891,6 +900,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
         corpusId: selected.id,
         query: activeQuery,
         topK: Number.isFinite(parsed) ? parsed : 5,
+        minSimilarity: minSimilarity.trim() ? Number(minSimilarity) : undefined,
       });
 
       setSearchResult(result.search);
@@ -1569,13 +1579,13 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                       </div>
                     </div>
 
-                    <div className="mt-3" role="progressbar" aria-label={t("embeddings.vectorize.title")} aria-valuemin={0} aria-valuemax={Math.max(1, progressNumbers.total)} aria-valuenow={progressNumbers.completed}>
+                    <div className="mt-3" role="progressbar" aria-label={t("embeddings.vectorize.title")} aria-valuemin={0} aria-valuemax={Math.max(1, progressNumbers.total)} aria-valuenow={progressIndeterminate ? undefined : progressNumbers.completed} aria-valuetext={progressLabel}>
                       <div className="h-2 overflow-hidden rounded-full bg-subtle">
                         <div
-                          className="h-full rounded-full bg-accent"
+                          className={`h-full rounded-full bg-accent ${progressIndeterminate ? "indeterminate-progress motion-reduce:animate-none" : ""}`}
                           style={{
                             width:
-                              progressNumbers.total > 0
+                              progressIndeterminate ? "40%" : progressNumbers.total > 0
                                 ? `${Math.round((progressNumbers.completed / progressNumbers.total) * 100)}%`
                                 : "0%",
                           }}
@@ -1583,7 +1593,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                       </div>
                     </div>
 
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] text-secondary">
+                    <div role="status" className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] text-secondary">
                       <span>{progressLabel}</span>
                       <span>{t("embeddings.tokens", { count: vectorizeUsage.totalTokens })}</span>
                     </div>
@@ -1603,7 +1613,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                         disabled={vectorizing ? !vectorizeRequestId : !canGoStep3 || replaceBusy || modelBusy}
                         className={`${vectorizing ? secondaryButtonClass : primaryButtonClass} w-full sm:w-auto`}
                       >
-                        {vectorizing ? <StopIcon size={11} /> : <PlayIcon size={12} />}
+                        {processingStage === "extracting" || processingStage === "saving" || (vectorizing && !vectorizeRequestId) ? <Spinner size={11} /> : vectorizing ? <StopIcon size={11} /> : <PlayIcon size={12} />}
                         {vectorizeActionLabel}
                       </button>
                       <button
@@ -1671,20 +1681,20 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                   </p>
                 )}
 
-                <div className="mt-3" role="progressbar" aria-label={t("embeddings.vectorize.title")} aria-valuemin={0} aria-valuemax={Math.max(1, progressNumbers.total)} aria-valuenow={progressNumbers.completed}>
+                <div className="mt-3" role="progressbar" aria-label={t("embeddings.vectorize.title")} aria-valuemin={0} aria-valuemax={Math.max(1, progressNumbers.total)} aria-valuenow={progressIndeterminate ? undefined : progressNumbers.completed} aria-valuetext={progressLabel}>
                   <div className="h-2 overflow-hidden rounded-full bg-subtle">
                     <div
-                      className="h-full rounded-full bg-accent"
+                      className={`h-full rounded-full bg-accent ${progressIndeterminate ? "indeterminate-progress motion-reduce:animate-none" : ""}`}
                       style={{
                         width:
-                          progressNumbers.total > 0
+                          progressIndeterminate ? "40%" : progressNumbers.total > 0
                             ? `${Math.round((progressNumbers.completed / progressNumbers.total) * 100)}%`
                             : "0%",
                       }}
                     />
                   </div>
                 </div>
-                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] text-secondary">
+                <div role="status" className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[10.5px] text-secondary">
                   <span>{progressLabel}</span>
                   <span>{t("embeddings.tokens", { count: vectorizeUsage.totalTokens })}</span>
                 </div>
@@ -1708,7 +1718,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                     disabled={vectorizing ? !vectorizeRequestId : !stagedFiles.length || replaceBusy || modelBusy}
                     className={`${vectorizing ? secondaryButtonClass : primaryButtonClass} w-full sm:w-auto`}
                   >
-                    {vectorizing ? <StopIcon size={11} /> : <PlayIcon size={12} />}
+                    {processingStage === "extracting" || processingStage === "saving" || (vectorizing && !vectorizeRequestId) ? <Spinner size={11} /> : vectorizing ? <StopIcon size={11} /> : <PlayIcon size={12} />}
                     {vectorizeActionLabel}
                   </button>
                 </div>
@@ -1739,7 +1749,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                         onKeyDown={(event) => {
                           if (event.key === "Enter") {
                             event.preventDefault();
-                            void runSearch();
+                            void runSemanticAnswer();
                           }
                         }}
                         disabled={!searchReady}
@@ -1748,24 +1758,24 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                     </label>
                     <button
                       type="button"
-                      onClick={() => void runSearch()}
+                      onClick={() => void runSemanticAnswer()}
                       disabled={searchInteractionBusy || !searchReady || !searchQuery.trim()}
                       className={`${primaryButtonClass} w-full lg:w-auto`}
                     >
-                      {searchBusy ? t("embeddings.search.searching") : t("embeddings.search.search")}
+                      {answerBusy ? t("embeddings.search.answering") : t("embeddings.search.answer")}
                     </button>
                     <button
                       type="button"
-                      onClick={() => void runSemanticAnswer()}
+                      onClick={() => void runSearch()}
                       disabled={searchInteractionBusy || !searchReady || !searchQuery.trim()}
                       className={`${secondaryButtonClass} h-8 w-full lg:w-auto`}
                     >
-                      {answerBusy ? <Spinner size={11} /> : null}
-                      {answerBusy ? t("embeddings.search.answering") : t("embeddings.search.answer")}
+                      {searchBusy ? <Spinner size={11} /> : null}
+                      {searchBusy ? t("embeddings.search.searching") : t("embeddings.search.search")}
                     </button>
                   </div>
 
-                  <div className="grid gap-2 rounded-[8px] border border-line bg-subtle p-2.5 sm:grid-cols-[140px_minmax(0,1fr)] sm:items-end lg:grid-cols-[160px_minmax(0,1fr)]">
+                  <div className="grid gap-2 rounded-[8px] border border-line bg-subtle p-2.5 sm:grid-cols-[140px_140px_minmax(0,1fr)] sm:items-end">
                     <label className="flex flex-col gap-1">
                       <span className="text-[11px] text-secondary">{t("embeddings.flow.resultCount")}</span>
                       <input
@@ -1776,6 +1786,10 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                         onChange={(event) => setTopK(event.target.value)}
                         className={fieldClass}
                       />
+                    </label>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] text-secondary">{t("embeddings.flow.minimumSimilarity")}</span>
+                      <input type="number" min={-1} max={1} step={0.05} value={minSimilarity} onChange={(event) => setMinSimilarity(event.target.value)} placeholder={t("embeddings.flow.noThreshold")} className={fieldClass} />
                     </label>
                     <label className="flex h-8 items-center gap-2 rounded-md border border-line bg-canvas px-2.5 text-[11.5px] text-secondary">
                       <input
@@ -1800,7 +1814,7 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                   ) : null}
 
                   {answerResult ? (
-                    <section className="rounded-[8px] border border-line bg-subtle px-3 py-2.5">
+                    <section aria-live="polite" className="rounded-[8px] border border-line bg-subtle px-3 py-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-[11px] font-semibold uppercase tracking-[0.05em] text-tertiary">
                           {t("embeddings.search.semanticAnswer")}
@@ -1826,6 +1840,8 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                               className="inline-flex h-6 items-center rounded-md border border-line bg-canvas px-2 text-[10.5px] text-secondary transition-colors hover:border-line-strong hover:text-primary"
                             >
                               [{index + 1}] {hit.sourcePath ? fileName(hit.sourcePath) : t("embeddings.search.sourceUnknown")}
+                              {hit.page != null ? ` · ${t("embeddings.search.page", { page: hit.page })}` : ""}
+                              {hit.section ? ` · ${hit.section}` : ""}
                             </button>
                           ))}
                         </div>
@@ -1855,6 +1871,9 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                                   <div className="flex items-start justify-between gap-2">
                                     <div className="min-w-0">
                                       <p className="truncate text-[12px] font-medium text-primary">{title}</p>
+                                      {hit.page != null || hit.section ? (
+                                        <p className="text-[11px] text-secondary">{[hit.page != null ? t("embeddings.search.page", { page: hit.page }) : null, hit.section].filter(Boolean).join(" · ")}</p>
+                                      ) : null}
                                       {hit.sourcePath ? (
                                         <p className="truncate text-[10.5px] text-tertiary">{hit.sourcePath}</p>
                                       ) : (
@@ -1864,9 +1883,6 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                                     <span className="shrink-0 rounded-full border border-line bg-canvas px-2 py-0.5 text-[10px] font-medium tabular-nums text-secondary">
                                       {Math.round(hit.score * 100)}%
                                     </span>
-                                  </div>
-                                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-subtle">
-                                    <div className="h-full rounded-full bg-accent" style={{ width: `${hit.score * 100}%` }} />
                                   </div>
                                   <p className="mt-2 line-clamp-3 text-[11px] leading-relaxed text-secondary">
                                     {renderHighlightedText(extractSearchContext(hit.text, searchQuery, 110, 260), searchQuery)}
@@ -1896,6 +1912,9 @@ export function EmbeddingsWorkspace({ onOpenModels, onLeaveGuardChange }: Embedd
                             <p className="truncate text-[12px] font-medium text-primary">
                               {selectedHit.sourcePath ? fileName(selectedHit.sourcePath) : t("embeddings.search.sourceUnknown")}
                             </p>
+                            {selectedHit.page != null || selectedHit.section ? (
+                              <p className="mt-0.5 text-[11px] text-secondary">{[selectedHit.page != null ? t("embeddings.search.page", { page: selectedHit.page }) : null, selectedHit.section].filter(Boolean).join(" · ")}</p>
+                            ) : null}
                             {selectedHit.sourcePath ? (
                               <p className="mt-0.5 truncate text-[10.5px] text-tertiary">{selectedHit.sourcePath}</p>
                             ) : null}

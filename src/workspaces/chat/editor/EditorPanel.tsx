@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CloseIcon } from "../../../components/Icon";
 import { Spinner } from "../../../components/Spinner";
@@ -19,6 +19,8 @@ type EditorPanelProps = {
 
 export function EditorPanel({ editor }: EditorPanelProps) {
   const { t } = useTranslation();
+  const idPrefix = useId();
+  const tabsRef = useRef<HTMLDivElement>(null);
   const { tabs, active, activeId, closeFile, closeAll, setActiveId, updateContent, save, isDirty } = editor;
 
   const [width, setWidth] = useState<number>(() => {
@@ -94,11 +96,13 @@ export function EditorPanel({ editor }: EditorPanelProps) {
       style={{ width }}
     >
       <div className="flex shrink-0 items-center overflow-x-auto border-b border-line bg-subtle/40 py-1 pl-1 pr-1">
-        {tabs.map((tab) => {
+        <div ref={tabsRef} role="tablist" aria-label={t("editor.tabs")} className="flex items-center">
+        {tabs.map((tab, index) => {
           const selected = tab.id === activeId;
           return (
             <div
               key={tab.id}
+              role="presentation"
               className={cx(
                 "group flex shrink-0 items-center rounded-md text-[11.5px] transition-colors",
                 selected
@@ -108,7 +112,25 @@ export function EditorPanel({ editor }: EditorPanelProps) {
             >
               <button
                 type="button"
+                role="tab"
+                id={`${idPrefix}-tab-${index}`}
+                aria-selected={selected}
+                aria-controls={`${idPrefix}-panel-${index}`}
+                tabIndex={selected ? 0 : -1}
                 onClick={() => setActiveId(tab.id)}
+                onKeyDown={(event) => {
+                  let next = index;
+                  if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
+                  else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
+                  else if (event.key === "Home") next = 0;
+                  else if (event.key === "End") next = tabs.length - 1;
+                  else return;
+                  event.preventDefault();
+                  const nextTab = tabs[next];
+                  if (!nextTab) return;
+                  setActiveId(nextTab.id);
+                  tabsRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+                }}
                 className="flex min-w-0 items-center gap-1.5 px-2.5 py-1.5"
               >
                 <span className="max-w-[160px] truncate">{tab.name}</span>
@@ -119,7 +141,7 @@ export function EditorPanel({ editor }: EditorPanelProps) {
               <button
                 type="button"
                 onClick={() => closeFile(tab.id)}
-                aria-label={t("editor.close")}
+                aria-label={`${t("editor.close")}: ${tab.name}`}
                 title={t("editor.close")}
                 className="mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-tertiary transition-colors hover:bg-active hover:text-primary"
               >
@@ -128,6 +150,7 @@ export function EditorPanel({ editor }: EditorPanelProps) {
             </div>
           );
         })}
+        </div>
         <button
           type="button"
           onClick={closeAll}
@@ -140,8 +163,9 @@ export function EditorPanel({ editor }: EditorPanelProps) {
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col">
-        {active ? (
+      {tabs.map((tab, index) => (
+      <div key={tab.id} role="tabpanel" id={`${idPrefix}-panel-${index}`} aria-labelledby={`${idPrefix}-tab-${index}`} tabIndex={0} hidden={tab.id !== activeId} className={tab.id === activeId ? "flex min-h-0 flex-1 flex-col" : undefined}>
+        {tab.id === activeId && active ? (
           active.status === "loading" ? (
             <div className="flex flex-1 items-center justify-center">
               <Spinner size={16} className="text-tertiary" />
@@ -159,6 +183,7 @@ export function EditorPanel({ editor }: EditorPanelProps) {
           )
         ) : null}
       </div>
+      ))}
 
       {active && active.status === "ready" ? (
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-line px-3 py-1.5">
@@ -180,8 +205,21 @@ export function EditorPanel({ editor }: EditorPanelProps) {
         role="separator"
         aria-orientation="vertical"
         aria-label={t("editor.resize")}
+        tabIndex={0}
+        aria-valuemin={minEditorWidth}
+        aria-valuemax={maxEditorWidth}
+        aria-valuenow={width}
+        onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+          event.preventDefault();
+          const requested = event.key === "Home" ? minEditorWidth : event.key === "End" ? maxEditorWidth : widthRef.current + (event.key === "ArrowRight" ? 20 : -20);
+          const next = Math.min(maxEditorWidth, Math.max(minEditorWidth, requested));
+          widthRef.current = next;
+          setWidth(next);
+          writeStored(editorWidthKey, String(next));
+        }}
         onPointerDown={startResize}
-        className="absolute bottom-0 right-0 top-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none select-none"
+        className="absolute bottom-0 right-0 top-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none select-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       >
         <div className="pointer-events-none mx-auto h-full w-px bg-line transition-colors hover:bg-line-strong" />
       </div>

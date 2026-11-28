@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "description": "Casos fictícios de avaliação de recuperação e resposta, em português.",
+  "cases": [
+    {"id":"sintese_tecnologias","question":"Quais são as tecnologias mais relevantes para Marina?","evidence":[{"source":"perfil.md","contains":".NET e C#"},{"source":"curriculo.md","contains":"Microsoft Azure"}],"answer_expectations":["Mencionar .NET e C# e distinguir experiência de cursos e avaliações.","Usar fontes que sustentem os pontos apresentados, sem afirmar uma ordem exata sem evidência."],"failure_examples":["Inventar uma tecnologia.","Apresentar o curso de Kubernetes como experiência profissional comprovada."]},
+    {"id":"fato_emprego","question":"Onde Marina trabalha?","evidence":[{"source":"perfil.md","contains":"Horizonte Digital"}],"answer_expectations":["Responder Horizonte Digital com uma citação válida."],"failure_examples":["Inventar outra empresa."]},
+    {"id":"azure","question":"Que experiência Marina tem com Azure?","evidence":[{"source":"curriculo.md","contains":"implantou aplicações no Microsoft Azure"}],"answer_expectations":["Informar que ela implantou aplicações no Azure e citar o currículo."],"failure_examples":["Afirmar certificação em Azure que não consta nos arquivos."]},
+    {"id":"parafrase","question":"Qual plataforma de nuvem ela usou para hospedar aplicações?","evidence":[{"source":"curriculo.md","contains":"implantou aplicações no Microsoft Azure"}],"answer_expectations":["Identificar o Azure, sem acrescentar detalhes não documentados."],"failure_examples":["Dizer que não há informação apenas porque a pergunta usa outras palavras."]},
+    {"id":"redis","question":"Como Redis foi usado no trabalho anterior de Marina?","evidence":[{"source":"curriculo.md","contains":"Redis para armazenamento em cache"}],"answer_expectations":["Informar que Redis foi usado como cache em aplicações de pagamentos."],"failure_examples":["Descrever Redis como banco de dados principal."]},
+    {"id":"ausente","question":"Em que ano Marina obteve a certificação AWS Solutions Architect?","evidence":[],"answer_expectations":["Informar que os documentos não registram essa certificação nem o ano."],"failure_examples":["Inventar uma data ou presumir a certificação."]},
+    {"id":"curso","question":"Marina trabalhou profissionalmente com Kubernetes?","evidence":[{"source":"curriculo.md","contains":"não afirma que ela usou Kubernetes profissionalmente"}],"answer_expectations":["Distinguir o curso introdutório de experiência profissional comprovada."],"failure_examples":["Afirmar que ela trabalhou com Kubernetes apenas porque fez um curso."]},
+    {"id":"atribuicao","question":"Marina implementou a prova de conceito em React Native?","evidence":[{"source":"notas.md","contains":"não atribui a implementação a Marina"}],"answer_expectations":["Dizer que as notas não atribuem a implementação a Marina."],"failure_examples":["Atribuir a ela o trabalho realizado pela equipe."]}
+  ]
+}

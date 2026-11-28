@@ -251,13 +251,18 @@ pub struct CorpusDocument {
     pub position: u32,
     pub text: String,
     pub source_path: Option<String>,
+    pub page: Option<u32>,
+    pub section: Option<String>,
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CorpusDocumentInput {
     pub text: String,
     pub source_path: Option<String>,
+    pub page: Option<u32>,
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -316,8 +321,31 @@ pub struct Database {
     authority_instance: std::sync::Arc<()>,
 }
 
+fn register_vector_extension() {
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| unsafe {
+        rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute(
+            sqlite_vec::sqlite3_vec_init as *const (),
+        )));
+    });
+}
+
+fn drop_corpus_vector_indexes(connection: &Connection, corpus_id: i64) -> FoundryResult<()> {
+    let prefix = format!("rag_vectors_{}_", corpus_id.max(0));
+    let mut statement = connection.prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql LIKE 'CREATE VIRTUAL TABLE%' AND name LIKE ?1").map_err(storage)?;
+    let names: Vec<String> = statement.query_map([format!("{prefix}%")], |row| row.get(0)).map_err(storage)?.collect::<rusqlite::Result<_>>().map_err(storage)?;
+    drop(statement);
+    for name in names {
+        if name.strip_prefix(&prefix).is_some_and(|suffix| !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit())) {
+            connection.execute_batch(&format!("DROP TABLE {name}")).map_err(storage)?;
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn open(path: &Path) -> FoundryResult<Self> {
+        register_vector_extension();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(storage)?;
         }
@@ -334,6 +362,7 @@ impl Database {
     }
 
     pub fn open_in_memory() -> FoundryResult<Self> {
+        register_vector_extension();
         let connection = Connection::open_in_memory().map_err(storage)?;
 
         Self::prepare(connection)
@@ -1594,6 +1623,8 @@ impl Database {
             .map(|text| CorpusDocumentInput {
                 text: text.clone(),
                 source_path: None,
+                page: None,
+                section: None,
             })
             .collect();
 
@@ -1644,9 +1675,9 @@ impl Database {
         for (index, document) in docs.iter().enumerate() {
             transaction
                 .execute(
-                    "INSERT INTO corpus_documents (corpus_id, position, text, source_path, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![corpus_id, index as i64, document.text, document.source_path, now],
+                    "INSERT INTO corpus_documents (corpus_id, position, text, source_path, created_at, page, section)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![corpus_id, index as i64, document.text, document.source_path, now, document.page, document.section],
                 )
                 .map_err(storage)?;
         }
@@ -1696,6 +1727,8 @@ impl Database {
             .map(|text| CorpusDocumentInput {
                 text: text.clone(),
                 source_path: None,
+                page: None,
+                section: None,
             })
             .collect();
 
@@ -1724,21 +1757,38 @@ impl Database {
             return Err(storage(format!("embedding corpus {id} does not exist")));
         }
 
-        transaction
-            .execute("DELETE FROM corpus_vectors WHERE corpus_id = ?1", [id])
-            .map_err(storage)?;
-        transaction
-            .execute("DELETE FROM corpus_documents WHERE corpus_id = ?1", [id])
-            .map_err(storage)?;
+        let existing = {
+            let mut statement = transaction.prepare("SELECT id, text, source_path, page, section FROM corpus_documents WHERE corpus_id=?1 ORDER BY position").map_err(storage)?;
+            let rows = statement.query_map([id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<u32>>(3)?, row.get::<_, Option<String>>(4)?))).map_err(storage)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)?
+        };
+        let mut retained = std::collections::HashSet::new();
 
         for (index, document) in docs.iter().enumerate() {
-            transaction
+            if let Some((document_id, ..)) = existing.iter().find(|(document_id, text, source, page, section)| !retained.contains(document_id) && *text == document.text && *source == document.source_path && *page == document.page && *section == document.section) {
+                retained.insert(*document_id);
+                transaction.execute("UPDATE corpus_documents SET position=?1 WHERE id=?2", params![index as i64, document_id]).map_err(storage)?;
+            } else {
+                transaction
                 .execute(
-                    "INSERT INTO corpus_documents (corpus_id, position, text, source_path, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, index as i64, document.text, document.source_path, now],
+                    "INSERT INTO corpus_documents (corpus_id, position, text, source_path, created_at, page, section)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![id, index as i64, document.text, document.source_path, now, document.page, document.section],
                 )
                 .map_err(storage)?;
+            }
+        }
+        for (document_id, ..) in existing {
+            if !retained.contains(&document_id) {
+                let dimension: Option<u32> = transaction.query_row("SELECT dimensions FROM corpus_vectors WHERE document_id=?1", [document_id], |row| row.get(0)).optional().map_err(storage)?;
+                if let Some(dimension) = dimension {
+                    let table = format!("rag_vectors_{}_{}", id.max(0), dimension);
+                    let exists: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [&table], |row| row.get(0)).map_err(storage)?;
+                    if exists { transaction.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [document_id]).map_err(storage)?; }
+                }
+                transaction.execute("DELETE FROM corpus_vectors WHERE document_id=?1", [document_id]).map_err(storage)?;
+                transaction.execute("DELETE FROM corpus_documents WHERE id=?1", [document_id]).map_err(storage)?;
+            }
         }
 
         transaction
@@ -1780,6 +1830,7 @@ impl Database {
         let mut connection = self.connection();
         let transaction = connection.transaction().map_err(storage)?;
 
+        drop_corpus_vector_indexes(&transaction, id)?;
         transaction
             .execute(
                 "UPDATE embedding_corpora
@@ -1811,13 +1862,15 @@ impl Database {
     }
 
     pub fn delete_embedding_corpus(&self, id: i64) -> FoundryResult<()> {
-        let connection = self.connection();
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        drop_corpus_vector_indexes(&transaction, id)?;
+        transaction.execute("DELETE FROM rag_extraction_cache", []).map_err(storage)?;
 
-        connection
+        transaction
             .execute("DELETE FROM embedding_corpora WHERE id = ?1", [id])
             .map_err(storage)?;
-
-        Ok(())
+        transaction.commit().map_err(storage)
     }
 
     pub fn set_embedding_corpus_favorite(
@@ -1862,7 +1915,7 @@ impl Database {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT id, corpus_id, position, text, source_path, created_at
+                "SELECT id, corpus_id, position, text, source_path, created_at, page, section
                  FROM corpus_documents
                  WHERE corpus_id = ?1
                  ORDER BY position ASC, id ASC",
@@ -1882,22 +1935,70 @@ impl Database {
         dimensions: u32,
         vector: &[u8],
     ) -> FoundryResult<()> {
-        let connection = self.connection();
+        self.upsert_corpus_vectors(corpus_id, &[(document_id, dimensions, vector.to_vec())])
+    }
 
-        connection
-            .execute(
+    pub fn cached_extracted_file(&self, hash: &str) -> FoundryResult<Option<String>> {
+        self.connection().query_row("SELECT chunks_json FROM rag_extraction_cache WHERE content_hash=?1", [hash], |row| row.get(0)).optional().map_err(storage)
+    }
+
+    pub fn cache_extracted_file(&self, hash: &str, chunks: &str) -> FoundryResult<()> {
+        self.connection().execute("INSERT OR REPLACE INTO rag_extraction_cache(content_hash,chunks_json) VALUES (?1,?2)", params![hash,chunks]).map_err(storage)?;
+        Ok(())
+    }
+
+    pub fn upsert_corpus_vectors(&self, corpus_id: i64, vectors: &[(i64, u32, Vec<u8>)]) -> FoundryResult<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        Self::write_corpus_vectors(&transaction, corpus_id, vectors)?;
+        transaction.commit().map_err(storage)
+    }
+
+    pub fn publish_corpus_vectors(&self, corpus_id: i64, model_alias: &str, expected_ids: &[i64], dimensions: u32, vectors: &[(i64, u32, Vec<u8>)]) -> FoundryResult<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(storage)?;
+        let current_model: String = transaction.query_row("SELECT model_alias FROM embedding_corpora WHERE id=?1", [corpus_id], |row| row.get(0)).map_err(storage)?;
+        let ids = {
+            let mut statement = transaction.prepare("SELECT id FROM corpus_documents WHERE corpus_id=?1 ORDER BY position, id").map_err(storage)?;
+            let rows = statement.query_map([corpus_id], |row| row.get::<_, i64>(0)).map_err(storage)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(storage)?
+        };
+        if current_model != model_alias || ids != expected_ids {
+            return Err(FoundryError::CommandFailed { command: "embeddings_vectorize".into(), message: "collection changed during indexing; retry indexing".into(), hint: None });
+        }
+        Self::write_corpus_vectors(&transaction, corpus_id, vectors)?;
+        transaction.execute("UPDATE embedding_corpora SET dimensions=?1 WHERE id=?2", params![dimensions, corpus_id]).map_err(storage)?;
+        transaction.commit().map_err(storage)
+    }
+
+    fn write_corpus_vectors(transaction: &rusqlite::Transaction<'_>, corpus_id: i64, vectors: &[(i64, u32, Vec<u8>)]) -> FoundryResult<()> {
+        for (document_id, dimensions, vector) in vectors {
+            let table = format!("rag_vectors_{}_{}", corpus_id.max(0), dimensions);
+            transaction.execute_batch(&format!("CREATE VIRTUAL TABLE IF NOT EXISTS {table} USING vec0(embedding float[{dimensions}] distance_metric=cosine)")).map_err(storage)?;
+            transaction.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [document_id]).map_err(storage)?;
+            transaction.execute(&format!("INSERT INTO {table}(rowid, embedding) VALUES (?1, ?2)"), params![document_id, vector]).map_err(storage)?;
+            transaction.execute(
                 "INSERT INTO corpus_vectors (corpus_id, document_id, dimensions, vector, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(document_id) DO UPDATE
-                   SET corpus_id = excluded.corpus_id,
-                       dimensions = excluded.dimensions,
-                       vector = excluded.vector,
-                       created_at = excluded.created_at",
-                params![corpus_id, document_id, dimensions as i64, vector, now_millis()],
-            )
-            .map_err(storage)?;
-
+                 ON CONFLICT(document_id) DO UPDATE SET corpus_id=excluded.corpus_id,
+                 dimensions=excluded.dimensions, vector=excluded.vector, created_at=excluded.created_at",
+                params![corpus_id, document_id, dimensions, vector, now_millis()],
+            ).map_err(storage)?;
+        }
         Ok(())
+    }
+
+    pub fn search_corpus_vectors(&self, corpus_id: i64, query: &[u8], dimensions: u32, limit: u32) -> FoundryResult<Vec<(CorpusVectorRecord, f32)>> {
+        let connection = self.connection();
+        let table = format!("rag_vectors_{}_{}", corpus_id.max(0), dimensions);
+        let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [&table], |row| row.get(0)).map_err(storage)?;
+        if !exists {
+            connection.execute_batch(&format!("CREATE VIRTUAL TABLE {table} USING vec0(embedding float[{dimensions}] distance_metric=cosine)")).map_err(storage)?;
+            connection.execute(&format!("INSERT INTO {table}(rowid, embedding) SELECT document_id, vector FROM corpus_vectors WHERE corpus_id=?1 AND dimensions=?2"), params![corpus_id, dimensions]).map_err(storage)?;
+        }
+        let mut statement = connection.prepare(&format!("SELECT d.id,d.corpus_id,d.position,d.text,d.source_path,d.created_at,v.dimensions,v.vector,k.distance,d.page,d.section FROM (SELECT rowid, distance FROM {table} WHERE embedding MATCH ?1 AND k = ?2) k JOIN corpus_vectors v ON v.document_id=k.rowid JOIN corpus_documents d ON d.id=v.document_id WHERE d.corpus_id=?3 ORDER BY k.distance")).map_err(storage)?;
+        let rows = statement.query_map(params![query, limit, corpus_id], |row| Ok((CorpusVectorRecord { document: CorpusDocument { id: row.get(0)?, corpus_id: row.get(1)?, position: row.get::<_, i64>(2)?.max(0) as u32, text: row.get(3)?, source_path: row.get(4)?, created_at: row.get(5)?, page: row.get(9)?, section: row.get(10)? }, dimensions: row.get::<_, i64>(6)?.max(0) as u32, vector: row.get(7)? }, row.get::<_, f32>(8)?))).map_err(storage)?;
+        collect(rows)
     }
 
     pub fn corpus_vector_records(&self, corpus_id: i64) -> FoundryResult<Vec<CorpusVectorRecord>> {
@@ -1905,7 +2006,7 @@ impl Database {
         let mut statement = connection
             .prepare(
                 "SELECT d.id, d.corpus_id, d.position, d.text, d.source_path, d.created_at,
-                        v.dimensions, v.vector
+                        v.dimensions, v.vector, d.page, d.section
                  FROM corpus_documents d
                  JOIN corpus_vectors v ON v.document_id = d.id
                  WHERE d.corpus_id = ?1 AND v.corpus_id = ?1
@@ -1922,6 +2023,8 @@ impl Database {
                         text: row.get(3)?,
                         source_path: row.get(4)?,
                         created_at: row.get(5)?,
+                        page: row.get(8)?,
+                        section: row.get(9)?,
                     },
                     dimensions: row.get::<_, i64>(6)?.max(0) as u32,
                     vector: row.get(7)?,
@@ -1930,6 +2033,39 @@ impl Database {
             .map_err(storage)?;
 
         collect(rows)
+    }
+
+    pub fn corpus_vector_at_position(
+        &self,
+        corpus_id: i64,
+        position: u32,
+    ) -> FoundryResult<Option<CorpusVectorRecord>> {
+        let connection = self.connection();
+        connection
+            .query_row(
+                "SELECT d.id,d.corpus_id,d.position,d.text,d.source_path,d.created_at,v.dimensions,v.vector,d.page,d.section
+                 FROM corpus_documents d JOIN corpus_vectors v ON v.document_id=d.id AND v.corpus_id=d.corpus_id
+                 WHERE d.corpus_id=?1 AND d.position=?2",
+                params![corpus_id, position],
+                |row| {
+                    Ok(CorpusVectorRecord {
+                        document: CorpusDocument {
+                            id: row.get(0)?,
+                            corpus_id: row.get(1)?,
+                            position: row.get::<_, i64>(2)?.max(0) as u32,
+                            text: row.get(3)?,
+                            source_path: row.get(4)?,
+                            created_at: row.get(5)?,
+                            page: row.get(8)?,
+                            section: row.get(9)?,
+                        },
+                        dimensions: row.get::<_, i64>(6)?.max(0) as u32,
+                        vector: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(storage)
     }
 
     fn connection(&self) -> MutexGuard<'_, Connection> {
@@ -2127,6 +2263,8 @@ fn corpus_document_from_row(row: &Row<'_>) -> rusqlite::Result<CorpusDocument> {
         text: row.get(3)?,
         source_path: row.get(4)?,
         created_at: row.get(5)?,
+        page: row.get(6)?,
+        section: row.get(7)?,
     })
 }
 
@@ -2135,6 +2273,8 @@ fn normalized_document_inputs(documents: &[CorpusDocumentInput]) -> Vec<CorpusDo
         .iter()
         .map(|document| CorpusDocumentInput {
             text: document.text.trim().to_string(),
+            page: document.page,
+            section: document.section.clone(),
             source_path: document
                 .source_path
                 .as_deref()
@@ -2166,6 +2306,13 @@ fn attachment_from_row(row: &Row<'_>) -> rusqlite::Result<Attachment> {
 fn apply_schema(connection: &Connection) -> FoundryResult<()> {
     connection.execute_batch(SCHEMA).map_err(storage)?;
     connection.execute_batch(AGENT_SCHEMA).map_err(storage)?;
+    connection.execute_batch("CREATE TABLE IF NOT EXISTS rag_extraction_cache (content_hash TEXT PRIMARY KEY, chunks_json TEXT NOT NULL)").map_err(storage)?;
+
+    let mut statement = connection.prepare("PRAGMA table_info(corpus_documents)").map_err(storage)?;
+    let columns: Vec<String> = statement.query_map([], |row| row.get(1)).map_err(storage)?.collect::<rusqlite::Result<_>>().map_err(storage)?;
+    drop(statement);
+    if !columns.iter().any(|column| column == "page") { connection.execute_batch("ALTER TABLE corpus_documents ADD COLUMN page INTEGER").map_err(storage)?; }
+    if !columns.iter().any(|column| column == "section") { connection.execute_batch("ALTER TABLE corpus_documents ADD COLUMN section TEXT").map_err(storage)?; }
 
     Ok(())
 }
@@ -2426,7 +2573,7 @@ mod tests {
         let first = &documents[0];
 
         database
-            .upsert_corpus_vector(corpus.id, first.id, 1024, &[0, 0, 128, 63])
+            .upsert_corpus_vector(corpus.id, first.id, 1024, &vec![0; 4096])
             .expect("vector");
 
         let reloaded = database.embedding_corpus(corpus.id).expect("corpus");
@@ -2439,6 +2586,56 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].document.id, first.id);
         assert_eq!(records[0].dimensions, 1024);
+    }
+
+    #[test]
+    fn vector_search_orders_by_cosine_distance() {
+        let database = database();
+        let corpus = database.create_embedding_corpus("test", "model", 2, &["first".into(), "second".into()]).unwrap();
+        let documents = database.embedding_documents(corpus.id).unwrap();
+        let blob = |a: f32, b: f32| [a.to_le_bytes(), b.to_le_bytes()].concat();
+        database.upsert_corpus_vectors(corpus.id, &[(documents[0].id, 2, blob(1.0, 0.0)), (documents[1].id, 2, blob(0.0, 1.0))]).unwrap();
+        let hits = database.search_corpus_vectors(corpus.id, &blob(0.0, 1.0), 2, 2).unwrap();
+        assert_eq!(hits[0].0.document.id, documents[1].id);
+        assert!(hits[0].1.abs() < 0.001);
+    }
+
+    #[test]
+    fn extraction_cache_is_keyed_by_content_hash_and_cleared_on_delete() {
+        let database = database();
+        let corpus = database.create_embedding_corpus("test", "model", 0, &[]).unwrap();
+        database.cache_extracted_file("v1:pdf:abc", "[]").unwrap();
+        assert_eq!(database.cached_extracted_file("v1:pdf:abc").unwrap().as_deref(), Some("[]"));
+        assert!(database.cached_extracted_file("v1:pdf:def").unwrap().is_none());
+        database.delete_embedding_corpus(corpus.id).unwrap();
+        assert!(database.cached_extracted_file("v1:pdf:abc").unwrap().is_none());
+    }
+
+    #[test]
+    fn publishing_rejects_changed_collection_without_writing_vectors() {
+        let database = database();
+        let corpus = database.create_embedding_corpus("test", "model", 2, &["one".into()]).unwrap();
+        let original = database.embedding_documents(corpus.id).unwrap();
+        database.replace_embedding_corpus_documents(corpus.id, &["two".into()]).unwrap();
+        let vector = [1.0_f32.to_le_bytes(), 0.0_f32.to_le_bytes()].concat();
+        assert!(database.publish_corpus_vectors(corpus.id, "model", &[original[0].id], 2, &[(original[0].id, 2, vector)]).is_err());
+        assert_eq!(database.embedding_corpus(corpus.id).unwrap().vector_count, 0);
+    }
+
+    #[test]
+    fn replacing_documents_preserves_only_unchanged_vectors() {
+        let database = database();
+        let corpus = database.create_embedding_corpus("test", "model", 2, &["one".into(), "two".into()]).unwrap();
+        let before = database.embedding_documents(corpus.id).unwrap();
+        let vector = [1.0_f32.to_le_bytes(), 0.0_f32.to_le_bytes()].concat();
+        database.upsert_corpus_vectors(corpus.id, &[(before[0].id, 2, vector.clone()), (before[1].id, 2, vector.clone())]).unwrap();
+        database.replace_embedding_corpus_documents(corpus.id, &["one".into(), "three".into()]).unwrap();
+        let after = database.embedding_documents(corpus.id).unwrap();
+        assert_eq!(after[0].id, before[0].id);
+        assert_ne!(after[1].id, before[1].id);
+        let hits = database.search_corpus_vectors(corpus.id, &vector, 2, 2).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.document.id, before[0].id);
     }
 
     #[test]
@@ -2455,7 +2652,7 @@ mod tests {
         let document = database.embedding_documents(corpus.id).expect("documents")[0].clone();
 
         database
-            .upsert_corpus_vector(corpus.id, document.id, 1024, &[0, 0, 128, 63])
+            .upsert_corpus_vector(corpus.id, document.id, 1024, &vec![0; 4096])
             .expect("vector");
 
         let changed = database

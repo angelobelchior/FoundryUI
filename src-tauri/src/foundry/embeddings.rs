@@ -154,24 +154,80 @@ pub fn parse_pdf_document_lines(input: &str) -> Vec<String> {
     chunk_paragraphs(parse_text_paragraphs(&normalized))
 }
 
-pub fn read_document_lines(path: &Path) -> FoundryResult<Vec<String>> {
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedChunk {
+    pub text: String,
+    pub page: Option<u32>,
+    pub section: Option<String>,
+}
+
+pub fn read_document_lines(path: &Path) -> FoundryResult<Vec<ImportedChunk>> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())
         .map(|value| value.trim().to_lowercase())
         .unwrap_or_default();
 
-    let content = match extension.as_str() {
-        "txt" | "md" => fs::read_to_string(path).map_err(|error| FoundryError::CommandFailed {
-            command: "embeddings_import_file".to_string(),
-            message: error.to_string(),
-            hint: None,
-        })?,
-        "pdf" => pdf_extract::extract_text(path).map_err(|error| FoundryError::CommandFailed {
-            command: "embeddings_import_file".to_string(),
-            message: error.to_string(),
-            hint: None,
-        })?,
+    let chunks: Vec<ImportedChunk> = match extension.as_str() {
+        "txt" | "md" => {
+            let content =
+                fs::read_to_string(path).map_err(|error| FoundryError::CommandFailed {
+                    command: "embeddings_import_file".to_string(),
+                    message: error.to_string(),
+                    hint: None,
+                })?;
+            if extension == "md" {
+                chunk_markdown(&content)
+                    .into_iter()
+                    .map(|text| {
+                        let section = text
+                            .lines()
+                            .next()
+                            .filter(|line| line.starts_with('#'))
+                            .map(str::to_owned);
+                        ImportedChunk {
+                            text,
+                            page: None,
+                            section,
+                        }
+                    })
+                    .collect()
+            } else {
+                parse_document_lines(&content)
+                    .into_iter()
+                    .map(|text| ImportedChunk {
+                        text,
+                        page: None,
+                        section: None,
+                    })
+                    .collect()
+            }
+        }
+        "pdf" => {
+            let pages = pdf_extract::extract_text_by_pages(path)
+            .map_err(|error| FoundryError::CommandFailed {
+                command: "embeddings_import_file".to_string(),
+                message: error.to_string(),
+                hint: None,
+            })?;
+            let mut chunks = Vec::new();
+            for (index, page) in pages.iter().enumerate() {
+                let text = if page.trim().is_empty() {
+                    ocr_pdf_page(path, index)?
+                } else {
+                    page.clone()
+                };
+                chunks.extend(parse_pdf_document_lines(&text)
+                    .into_iter()
+                    .map(move |text| ImportedChunk {
+                        text,
+                        page: Some(index as u32 + 1),
+                        section: None,
+                    }));
+            }
+            chunks
+        },
         _ => {
             return Err(FoundryError::CommandFailed {
                 command: "embeddings_import_file".to_string(),
@@ -181,11 +237,79 @@ pub fn read_document_lines(path: &Path) -> FoundryResult<Vec<String>> {
         }
     };
 
-    Ok(if extension == "pdf" {
-        parse_pdf_document_lines(&content)
-    } else {
-        parse_document_lines(&content)
-    })
+    if chunks.is_empty() {
+        return Err(FoundryError::CommandFailed {
+            command: "embeddings_import_file".to_string(),
+            message: "no extractable text found in the file".to_string(),
+            hint: Some("For scanned PDFs, run OCR before importing.".to_string()),
+        });
+    }
+    Ok(chunks)
+}
+
+fn ocr_pdf_page(path: &Path, page: usize) -> FoundryResult<String> {
+    use hayro::{hayro_interpret::InterpreterSettings, hayro_syntax::Pdf, PixmapSettings, RenderCache, RenderSettings};
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    use rusto::{DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, RustO};
+
+    let fail = |message: String| FoundryError::CommandFailed {
+        command: "embeddings_import_file".to_string(),
+        message: format!("OCR failed on PDF page {}: {message}", page + 1),
+        hint: None,
+    };
+    let pdf = Pdf::new(fs::read(path).map_err(|e| fail(e.to_string()))?)
+        .map_err(|e| fail(format!("{e:?}")))?;
+    let pages = pdf.pages();
+    let pdf_page = pages.get(page).ok_or_else(|| fail("page not found".to_string()))?;
+    let (width, height) = pdf_page.render_dimensions();
+    if width <= 0.0 || height <= 0.0 || !width.is_finite() || !height.is_finite() {
+        return Err(fail("invalid page dimensions".to_string()));
+    }
+    let scale = (4000.0 / width.max(height)).min(2.0);
+    let image = hayro::render(pdf_page, &RenderCache::new(), &InterpreterSettings::default(),
+        &RenderSettings::default(), &PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE })
+        .into_png().map_err(|e| fail(e.to_string()))?;
+    // RustO loads model files from paths. The private temporary directory is removed on drop.
+    let dir = tempfile::tempdir().map_err(|e| fail(e.to_string()))?;
+    let det = dir.path().join("det.mnn");
+    let rec = dir.path().join("rec.mnn");
+    let dict = dir.path().join("dict.txt");
+    fs::write(&det, include_bytes!("../../resources/ocr/det.mnn")).map_err(|e| fail(e.to_string()))?;
+    fs::write(&rec, include_bytes!("../../resources/ocr/rec.mnn")).map_err(|e| fail(e.to_string()))?;
+    fs::write(&dict, include_bytes!("../../resources/ocr/dict.txt")).map_err(|e| fail(e.to_string()))?;
+    rusto::init();
+    let mut engine = RustO::initialize(InitializeConfig::ppv6(det, rec, dict)).map_err(|e| fail(e.to_string()))?;
+    match engine.detect_text(&ImageSource::Bytes(image), &OcrRunOptions::default()).map_err(|e| fail(e.to_string()))? {
+        DetectTextResult::Structured(lines) => Ok(lines.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n")),
+        DetectTextResult::Spatial(text) => Ok(text),
+    }
+}
+
+fn chunk_markdown(input: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut heading = String::new();
+    let mut body = String::new();
+    let flush = |heading: &str, body: &mut String, chunks: &mut Vec<String>| {
+        for chunk in parse_document_lines(body) {
+            chunks.push(if heading.is_empty() {
+                chunk
+            } else {
+                format!("{heading}\n\n{chunk}")
+            });
+        }
+        body.clear();
+    };
+    for line in input.lines() {
+        if line.starts_with('#') && line.trim_start_matches('#').starts_with(' ') {
+            flush(&heading, &mut body, &mut chunks);
+            heading = line.trim().to_string();
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    flush(&heading, &mut body, &mut chunks);
+    chunks
 }
 
 fn parse_embeddings(body: &str) -> FoundryResult<EmbeddingBatch> {
@@ -227,6 +351,15 @@ fn parse_embeddings(body: &str) -> FoundryResult<EmbeddingBatch> {
     let mut items = parsed.data;
 
     items.sort_by_key(|item| item.index);
+    if items
+        .iter()
+        .enumerate()
+        .any(|(index, item)| item.index != index)
+    {
+        return Err(FoundryError::BadResponse {
+            detail: "embedding response contains missing or duplicate indices".to_string(),
+        });
+    }
 
     let vectors = items
         .into_iter()
@@ -457,6 +590,15 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires FOUNDRY_OCR_TEST_PDF with a scanned fixture"]
+    fn scanned_pdf_ocr_extracts_text() {
+        let path = std::env::var("FOUNDRY_OCR_TEST_PDF").expect("fixture path");
+        let chunks = read_document_lines(Path::new(&path)).expect("OCR");
+        let text = chunks.iter().map(|chunk| chunk.text.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(text.to_lowercase().contains("models"), "OCR returned: {text}");
+    }
+
+    #[test]
     fn normalizes_and_restores_vectors() {
         let normalized = normalize_vector(&[3.0, 4.0]);
         let blob = vector_blob(&normalized);
@@ -509,6 +651,17 @@ mod tests {
                 .iter()
                 .all(|line| line.chars().count() <= CHUNK_MAX_CHARS)
         );
+    }
+
+    #[test]
+    fn markdown_chunks_keep_their_section_heading() {
+        let chunks = chunk_markdown(
+            "# Billing\n\nInvoices are due monthly.\n\n# Support\n\nContact our team.",
+        );
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks[0].contains("# Billing"));
+        assert!(chunks[1].contains("# Support"));
+        assert!(!chunks[1].contains("Invoices"));
     }
 
     #[test]

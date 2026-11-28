@@ -114,6 +114,7 @@ export default function App() {
   const [pendingWorkspaceChange, setPendingWorkspaceChange] = useState<PendingWorkspaceChange | null>(null);
   const [confirmingWorkspaceChange, setConfirmingWorkspaceChange] = useState(false);
   const workspaceLeaveGuardsRef = useRef<Partial<Record<Workspace, WorkspaceLeaveGuard>>>({});
+  const [listWidth, setListWidth] = useState(defaultListWidth);
 
   useEffect(() => {
     let cancelled = false;
@@ -237,6 +238,7 @@ export default function App() {
       : defaultListWidth;
 
     document.documentElement.style.setProperty("--list-width", `${next}px`);
+    setListWidth(next);
 
     if (!Number.isFinite(saved)) {
       writeStored(listWidthStorageKey, String(next));
@@ -472,6 +474,7 @@ export default function App() {
       const next = Math.min(maxListWidth, Math.max(minListWidth, Math.round(startWidth + delta)));
 
       root.style.setProperty("--list-width", `${next}px`);
+      setListWidth(next);
     }
 
     function onPointerUp(upEvent: PointerEvent) {
@@ -614,6 +617,7 @@ export default function App() {
             tabIndex={0}
             aria-valuemin={minListWidth}
             aria-valuemax={maxListWidth}
+            aria-valuenow={listWidth}
             onKeyDown={(event) => {
               if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
                 return;
@@ -625,11 +629,12 @@ export default function App() {
               const next = Math.min(maxListWidth, Math.max(minListWidth, requested));
               root.style.setProperty("--list-width", `${next}px`);
               writeStored(listWidthStorageKey, String(next));
-              event.currentTarget.setAttribute("aria-valuenow", String(next));
+              setListWidth(next);
             }}
             onPointerDown={startListResize}
             onDoubleClick={() => {
               document.documentElement.style.setProperty("--list-width", `${defaultListWidth}px`);
+              setListWidth(defaultListWidth);
               writeStored(listWidthStorageKey, String(defaultListWidth));
             }}
             className="group absolute bottom-0 top-0 z-50 w-3 -translate-x-1/2 cursor-col-resize touch-none select-none"

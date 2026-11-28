@@ -2239,7 +2239,7 @@ function ErrorBanner({
   const { t } = useTranslation();
 
   return (
-    <div className="shrink-0 border-b border-line bg-subtle px-4 py-2">
+    <div role="alert" className="shrink-0 border-b border-line bg-subtle px-4 py-2">
       <div className="mx-auto flex max-w-[760px] items-center gap-2 text-[11.5px] text-danger">
         <AlertIcon size={14} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate">{errorLabel(error, t)}</span>

@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Caret } from "../../components/Caret";
@@ -213,6 +213,7 @@ const MessageBubble = memo(function MessageBubble({
           </div>
         ) : null}
         {!isUser ? <AgentActivity tools={tools} /> : null}
+        {!isUser ? <LiveResponse content={message.content} streaming={streaming} /> : null}
         {message.content ? (
           isUser ? (
             <p className="whitespace-pre-wrap break-words text-[13px] leading-[1.6]">
@@ -318,6 +319,18 @@ function MessageAction({
   );
 }
 
+function LiveResponse({ content, streaming }: { content: string; streaming: boolean }) {
+  const [announcement, setAnnouncement] = useState("");
+  const wasStreaming = useRef(false);
+  useEffect(() => {
+    if (!streaming && !wasStreaming.current) return;
+    wasStreaming.current = streaming;
+    const timer = window.setTimeout(() => setAnnouncement(content), streaming ? 700 : 0);
+    return () => window.clearTimeout(timer);
+  }, [content, streaming]);
+  return <span className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</span>;
+}
+
 function MessageAttachments({
   attachments,
   align,
@@ -335,6 +348,7 @@ function MessageAttachments({
 }
 
 function AttachmentImage({ attachment }: { attachment: ChatAttachment }) {
+  const { t } = useTranslation();
   const [source, setSource] = useState<string | null>(null);
 
   useEffect(() => {
@@ -360,7 +374,7 @@ function AttachmentImage({ attachment }: { attachment: ChatAttachment }) {
   return (
     <img
       src={source}
-      alt={attachment.mime}
+      alt={t("chat.imageAttachment")}
       className="max-h-44 max-w-[240px] rounded-lg border border-line object-contain"
     />
   );
@@ -368,6 +382,7 @@ function AttachmentImage({ attachment }: { attachment: ChatAttachment }) {
 
 function MessageParams({ params }: { params: ResolvedParams }) {
   const { t } = useTranslation();
+  const detailsId = useId();
   const [open, setOpen] = useState(false);
   const entries = paramFields.flatMap((field) => {
     const resolved = params[field];
@@ -395,12 +410,12 @@ function MessageParams({ params }: { params: ResolvedParams }) {
         type="button"
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
+        aria-controls={detailsId}
         className="text-[10.5px] text-tertiary transition-colors hover:text-secondary"
       >
         {open ? t("chat.hideDetails") : t("chat.details")}
       </button>
-      {open ? (
-        <dl className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+        <dl id={detailsId} hidden={!open} className={open ? "mt-1 flex flex-wrap gap-x-3 gap-y-1" : undefined}>
           {entries.map((entry) => (
             <div key={entry.field} className="flex items-baseline gap-1 text-[10.5px]">
               <dt className="text-tertiary">{t(`params.fields.${entry.field}`)}</dt>
@@ -411,7 +426,6 @@ function MessageParams({ params }: { params: ResolvedParams }) {
             </div>
           ))}
         </dl>
-      ) : null}
     </div>
   );
 }

@@ -1,4 +1,5 @@
 export const editorEnglish = {
+  tabs: "Open files",
   save: "Save",
   close: "Close tab",
   closeAll: "Close all",
@@ -7,6 +8,7 @@ export const editorEnglish = {
 };
 
 export const editorPortuguese: typeof editorEnglish = {
+  tabs: "Arquivos abertos",
   save: "Salvar",
   close: "Fechar aba",
   closeAll: "Fechar todas",
@@ -15,6 +17,7 @@ export const editorPortuguese: typeof editorEnglish = {
 };
 
 export const editorSpanish: typeof editorEnglish = {
+  tabs: "Archivos abiertos",
   save: "Guardar",
   close: "Cerrar pestaña",
   closeAll: "Cerrar todas",

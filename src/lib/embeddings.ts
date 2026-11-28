@@ -21,7 +21,12 @@ export type CorpusDocument = {
   text: string;
   sourcePath: string | null;
   createdAt: number;
+  page: number | null;
+  section: string | null;
 };
+
+export type ImportedChunk = { text: string; page: number | null; section: string | null };
+export type CorpusDocumentInput = ImportedChunk & { sourcePath: string | null };
 
 export type EmbeddingCorpusDetails = {
   corpus: EmbeddingCorpus;
@@ -66,6 +71,8 @@ export type EmbeddingSearchHit = {
   sourcePath: string | null;
   sourceExists: boolean;
   score: number;
+  page: number | null;
+  section: string | null;
 };
 
 export type EmbeddingSearchResult = {
@@ -122,7 +129,7 @@ export async function pickCorpusFiles(): Promise<string[]> {
   return Array.isArray(selected) ? selected.filter((value): value is string => typeof value === "string") : [];
 }
 
-export async function importCorpusLines(path: string): Promise<string[]> {
+export async function importCorpusLines(path: string): Promise<ImportedChunk[]> {
   return invoke("embeddings_import_lines", { path });
 }
 
@@ -170,13 +177,13 @@ export async function renameCorpus(corpusId: number, name: string): Promise<Embe
 
 export async function replaceCorpusDocuments(
   corpusId: number,
-  documents: string[],
-  documentSources?: Array<string | null>,
+  documentInputs: CorpusDocumentInput[],
 ): Promise<EmbeddingCorpus> {
   return invoke("embeddings_replace_documents", {
     corpusId,
-    documents,
-    documentSources: documentSources ?? null,
+    documents: [],
+    documentSources: null,
+    documentInputs,
   });
 }
 
@@ -217,11 +224,13 @@ export async function searchCorpus(input: {
   corpusId: number;
   query: string;
   topK?: number;
+  minSimilarity?: number | undefined;
 }): Promise<EmbeddingSearchResult> {
   return invoke("embeddings_search", {
     corpusId: input.corpusId,
     query: input.query,
     topK: input.topK ?? null,
+    minSimilarity: input.minSimilarity ?? null,
   });
 }
 
@@ -229,11 +238,13 @@ export async function answerCorpus(input: {
   corpusId: number;
   query: string;
   topK?: number;
+  minSimilarity?: number | undefined;
 }): Promise<EmbeddingAnswerResult> {
   return invoke("embeddings_answer", {
     corpusId: input.corpusId,
     query: input.query,
     topK: input.topK ?? null,
+    minSimilarity: input.minSimilarity ?? null,
   });
 }
 

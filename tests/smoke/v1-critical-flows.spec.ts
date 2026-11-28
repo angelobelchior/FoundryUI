@@ -58,12 +58,18 @@ test("onboarding navega pelos workspaces ao avançar", async ({ page }) => {
 });
 
 test("chat cria conversa, envia e recebe resposta stream", async ({ page }) => {
-  await installFoundryMock(page, { language: "en", workspace: "chat" });
+  await installFoundryMock(page, { language: "en", workspace: "chat", disableAgent: true });
 
   await page.goto("/");
 
   await page.getByRole("button", { name: "New conversation" }).click();
   await expect(page.getByRole("heading", { name: "Untitled conversation" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Write a message" })).toBeVisible();
+  const separator = page.getByRole("separator", { name: /resize/i });
+  await expect(separator).toHaveAttribute("aria-valuenow", /\d+/);
+  await separator.focus();
+  await page.keyboard.press("Home");
+  await expect(separator).toHaveAttribute("aria-valuenow", await separator.getAttribute("aria-valuemin") ?? "");
 
   await page.getByPlaceholder(/Message /).fill("Hello smoke");
   await page.getByRole("button", { name: "Send" }).click();
@@ -159,10 +165,22 @@ test("embeddings cria coleção, vetoriza e pesquisa", async ({ page }) => {
   await page.getByRole("button", { name: "Start vectorization" }).click();
   await page.getByRole("button", { name: "Next: vector search" }).click();
 
-  await page.getByLabel("Query").fill("Document extracted");
-  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByLabel("Question for this collection").fill("Document extracted");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
 
   await expect(
     page.getByRole("button", { name: /Document extracted from corpus-one\.txt/ }).first(),
   ).toBeVisible();
+});
+
+test("embeddings mostra atividade imediatamente durante a extração", async ({ page }) => {
+  await installFoundryMock(page, { language: "en", workspace: "embeddings", embeddingExtractionDelayMs: 3000 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "New collection" }).click();
+  await page.getByRole("button", { name: "Next: load files" }).click();
+  await page.getByRole("button", { name: "Import files (.txt/.md/.pdf)" }).click();
+  await page.getByRole("button", { name: "Next: vectorization" }).click();
+  await page.getByRole("button", { name: "Start vectorization" }).click();
+  await expect(page.getByRole("button", { name: "Extracting files…" })).toBeVisible({ timeout: 1500 });
+  await expect(page.getByRole("progressbar", { name: "Vectorization" })).not.toHaveAttribute("aria-valuenow", "0");
 });

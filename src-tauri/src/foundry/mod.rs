@@ -29,6 +29,7 @@ pub mod policy;
 pub mod project_commands;
 pub mod project_selection;
 pub mod recovery_commands;
+mod retrieval;
 pub mod resources;
 pub mod sdk_backend;
 pub mod server;

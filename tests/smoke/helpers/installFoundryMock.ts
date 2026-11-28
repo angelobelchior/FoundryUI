@@ -5,6 +5,9 @@ type InstallMockOptions = {
   language?: "en" | "pt-BR" | "es";
   workspace?: "chat" | "models" | "speech" | "embeddings" | "settings";
   onboarding?: boolean;
+  embeddingExtractionDelayMs?: number;
+  projectFiles?: Record<string, string>;
+  disableAgent?: boolean;
   projects?: {
     entries?: ChatProject[];
     conversations?: Array<{ title: string; projectId: number | null; content?: string }>;
@@ -40,7 +43,7 @@ export async function installFoundryMock(page: Page, options: InstallMockOptions
         fileSizeMb: 529,
         cached: !onboarding,
         loaded: !onboarding,
-        supportsToolCalling: true,
+        supportsToolCalling: !config.disableAgent,
         supportsReasoning: true,
         supportedGenerationParams: [
           "reasoningEffort",
@@ -495,6 +498,13 @@ export async function installFoundryMock(page: Page, options: InstallMockOptions
           }
         }
         if (command === "projects_list") return deepClone(projects);
+        if (command === "projects_list_entries" && config.projectFiles) {
+          return Object.keys(config.projectFiles).map((name) => ({ name, kind: "file" }));
+        }
+        if (command === "projects_file_read" && config.projectFiles) {
+          const path = String(payload.path);
+          return { path, content: config.projectFiles[path] ?? "", truncated: false };
+        }
         if (command === "projects_pick_folder") {
           const selection = projectPicks.shift() ?? null;
           if (!selection) return null;
@@ -1290,7 +1300,9 @@ export async function installFoundryMock(page: Page, options: InstallMockOptions
           const corpusId = state.nextCorpusId;
           state.nextCorpusId += 1;
 
-          const documents = Array.isArray(payload.documents)
+          const documents = Array.isArray(payload.documentInputs)
+            ? payload.documentInputs.map((value) => String((value as { text: string }).text))
+            : Array.isArray(payload.documents)
             ? payload.documents.map((value) => String(value))
             : [];
           const sources = Array.isArray(payload.documentSources)
@@ -1394,7 +1406,9 @@ export async function installFoundryMock(page: Page, options: InstallMockOptions
             };
           }
 
-          const documents = Array.isArray(payload.documents)
+          const documents = Array.isArray(payload.documentInputs)
+            ? payload.documentInputs.map ( (value) => String((value as { text: string }).text))
+            : Array.isArray(payload.documents)
             ? payload.documents.map((value) => String(value))
             : [];
           const sources = Array.isArray(payload.documentSources)
@@ -1418,10 +1432,13 @@ export async function installFoundryMock(page: Page, options: InstallMockOptions
         }
 
         if (command === "embeddings_import_lines") {
+          if (config.embeddingExtractionDelayMs) {
+            await new Promise((resolve) => setTimeout(resolve, config.embeddingExtractionDelayMs));
+          }
           const path = String(payload.path ?? "/tmp/corpus-one.txt");
           const name = fileName(path);
 
-          return [`Document extracted from ${name}`, `Second paragraph from ${name}`];
+          return [{ text: `Document extracted from ${name}`, page: null, section: null }, { text: `Second paragraph from ${name}`, page: null, section: null }];
         }
 
         if (command === "embeddings_vectorize") {

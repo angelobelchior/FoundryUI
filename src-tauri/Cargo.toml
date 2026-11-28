@@ -1,6 +1,6 @@
 [package]
 name = "foundryui"
-version = "0.1.1"
+version = "0.2.0"
 description = "Desktop interface for Azure AI Foundry Local"
 authors = ["angelobelchior"]
 edition = "2024"
@@ -38,6 +38,9 @@ tauri-plugin-dialog = "2.8.4"
 pdf-extract = "0.7"
 libc = "0.2.191"
 foundry-local-sdk = "=2.3.1"
+sqlite-vec = "0.1.9"
+rusto-rs = "0.4.1"
+hayro = "0.9"
 
 [profile.release]
 codegen-units = 1
